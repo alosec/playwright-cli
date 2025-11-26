@@ -7,11 +7,11 @@
 
 import { spawn, ChildProcess } from 'node:child_process';
 import { createServer, Server, Socket } from 'node:net';
-import { writeFileSync, unlinkSync, existsSync, readFileSync } from 'node:fs';
+import { writeFileSync, unlinkSync, existsSync, readFileSync, readdirSync } from 'node:fs';
 import {
-  SOCKET_PATH,
-  PID_FILE,
-  DEFAULT_USER_DATA_DIR,
+  getSocketPath,
+  getPidFile,
+  getDefaultUserDataDir,
   JsonRpcRequest,
   JsonRpcResponse,
   createResponse,
@@ -20,6 +20,7 @@ import {
 } from './protocol.js';
 
 interface DaemonOptions {
+  name?: string;
   userDataDir?: string;
   headless?: boolean;
   browser?: string;
@@ -35,10 +36,17 @@ class PlaywrightDaemon {
   }> = new Map();
   private mcpBuffer: string = '';
   private options: DaemonOptions;
+  private name: string;
+  private socketPath: string;
+  private pidFile: string;
 
   constructor(options: DaemonOptions = {}) {
+    this.name = options.name || 'default';
+    this.socketPath = getSocketPath(this.name);
+    this.pidFile = getPidFile(this.name);
     this.options = {
-      userDataDir: options.userDataDir || DEFAULT_USER_DATA_DIR,
+      name: this.name,
+      userDataDir: options.userDataDir || getDefaultUserDataDir(this.name),
       headless: options.headless ?? false,
       browser: options.browser || 'chromium',
     };
@@ -46,9 +54,9 @@ class PlaywrightDaemon {
 
   async start(): Promise<void> {
     // Check if already running
-    if (existsSync(SOCKET_PATH)) {
-      console.error(`Daemon socket already exists at ${SOCKET_PATH}`);
-      console.error('Run "pw stop" first or remove the socket file manually');
+    if (existsSync(this.socketPath)) {
+      console.error(`Daemon socket already exists at ${this.socketPath}`);
+      console.error(`Run "pw stop --name ${this.name}" first or remove the socket file manually`);
       process.exit(1);
     }
 
@@ -59,14 +67,14 @@ class PlaywrightDaemon {
     this.startSocketServer();
 
     // Write PID file
-    writeFileSync(PID_FILE, process.pid.toString());
+    writeFileSync(this.pidFile, process.pid.toString());
 
     // Handle shutdown signals
     process.on('SIGTERM', () => this.shutdown());
     process.on('SIGINT', () => this.shutdown());
 
-    console.log(`Daemon started (PID: ${process.pid})`);
-    console.log(`Socket: ${SOCKET_PATH}`);
+    console.log(`Daemon "${this.name}" started (PID: ${process.pid})`);
+    console.log(`Socket: ${this.socketPath}`);
     console.log(`User data dir: ${this.options.userDataDir}`);
   }
 
@@ -216,8 +224,8 @@ class PlaywrightDaemon {
       });
     });
 
-    this.server.listen(SOCKET_PATH, () => {
-      console.log(`Listening on ${SOCKET_PATH}`);
+    this.server.listen(this.socketPath, () => {
+      console.log(`Listening on ${this.socketPath}`);
     });
 
     this.server.on('error', (err) => {
@@ -303,7 +311,7 @@ class PlaywrightDaemon {
   }
 
   private shutdown(): void {
-    console.log('\nShutting down daemon...');
+    console.log(`\nShutting down daemon "${this.name}"...`);
 
     // Close socket server
     if (this.server) {
@@ -311,13 +319,21 @@ class PlaywrightDaemon {
     }
 
     // Remove socket file
-    if (existsSync(SOCKET_PATH)) {
-      unlinkSync(SOCKET_PATH);
+    try {
+      if (existsSync(this.socketPath)) {
+        unlinkSync(this.socketPath);
+      }
+    } catch (err) {
+      console.error(`Warning: Could not remove socket file: ${err}`);
     }
 
     // Remove PID file
-    if (existsSync(PID_FILE)) {
-      unlinkSync(PID_FILE);
+    try {
+      if (existsSync(this.pidFile)) {
+        unlinkSync(this.pidFile);
+      }
+    } catch (err) {
+      console.error(`Warning: Could not remove PID file: ${err}`);
     }
 
     // Kill MCP process
@@ -336,28 +352,59 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<void> {
 }
 
 // Check if daemon is running
-export function isDaemonRunning(): boolean {
-  if (!existsSync(PID_FILE)) return false;
+export function isDaemonRunning(name: string = 'default'): boolean {
+  const pidFile = getPidFile(name);
+  const socketPath = getSocketPath(name);
+
+  if (!existsSync(pidFile)) return false;
 
   try {
-    const pid = parseInt(readFileSync(PID_FILE, 'utf-8').trim());
+    const pid = parseInt(readFileSync(pidFile, 'utf-8').trim());
     // Check if process is alive
     process.kill(pid, 0);
     return true;
-  } catch {
-    // Process not running, clean up stale files
-    if (existsSync(PID_FILE)) unlinkSync(PID_FILE);
-    if (existsSync(SOCKET_PATH)) unlinkSync(SOCKET_PATH);
+  } catch (err) {
+    // Process not running, try to clean up stale files
+    try {
+      if (existsSync(pidFile)) unlinkSync(pidFile);
+      if (existsSync(socketPath)) unlinkSync(socketPath);
+    } catch (cleanupErr) {
+      // Permission denied - another user's files, just report not running
+      console.error(`Warning: Stale files exist but cannot be cleaned up (permission denied)`);
+    }
     return false;
   }
 }
 
 // Get daemon PID
-export function getDaemonPid(): number | null {
-  if (!existsSync(PID_FILE)) return null;
+export function getDaemonPid(name: string = 'default'): number | null {
+  const pidFile = getPidFile(name);
+  if (!existsSync(pidFile)) return null;
   try {
-    return parseInt(readFileSync(PID_FILE, 'utf-8').trim());
+    return parseInt(readFileSync(pidFile, 'utf-8').trim());
   } catch {
     return null;
   }
+}
+
+// List all running instances
+export function listRunningInstances(): string[] {
+  const instances: string[] = [];
+
+  try {
+    const files = readdirSync('/tmp');
+    for (const file of files) {
+      const match = file.match(/^pw-daemon-(.+)\.pid$/);
+      if (match) {
+        const name = match[1];
+        if (isDaemonRunning(name)) {
+          instances.push(name);
+        }
+      }
+    }
+  } catch {
+    // Ignore errors reading /tmp
+  }
+
+  return instances;
 }

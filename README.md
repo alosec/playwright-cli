@@ -30,12 +30,19 @@ pw stop
 ## Installation
 
 ```bash
+git clone https://github.com/alosec/playwright-cli.git
 cd playwright-cli
+./install.sh
+```
+
+This builds the project and symlinks `pw` to `~/.local/bin/pw`.
+
+Alternatively, install manually:
+
+```bash
 npm install
 npm run build
-
-# Optional: link globally
-npm link
+npm link  # or add bin/pw to your PATH
 ```
 
 ## Usage

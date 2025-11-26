@@ -16,9 +16,12 @@ import { Command } from 'commander';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { startDaemon, isDaemonRunning, getDaemonPid } from './daemon.js';
+import { startDaemon, isDaemonRunning, getDaemonPid, listRunningInstances } from './daemon.js';
 import { callTool, daemonCommand, extractTextContent, listTools } from './client.js';
-import { DEFAULT_USER_DATA_DIR } from './protocol.js';
+import { getDefaultUserDataDir } from './protocol.js';
+
+// Get instance name from env or default
+const getInstanceName = () => process.env.PW_INSTANCE || 'default';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -28,28 +31,33 @@ const program = new Command();
 program
   .name('pw')
   .description('Persistent Playwright CLI with daemon mode for pipe workflows')
-  .version('0.1.0');
+  .version('0.1.0')
+  .option('-n, --name <name>', 'Instance name (or set PW_INSTANCE env)', getInstanceName());
 
 // ============ Daemon Commands ============
 
 program
   .command('start')
   .description('Start the Playwright daemon')
-  .option('--user-data-dir <path>', 'Browser profile directory', DEFAULT_USER_DATA_DIR)
+  .option('--user-data-dir <path>', 'Browser profile directory')
   .option('--headless', 'Run browser in headless mode', false)
   .option('--browser <browser>', 'Browser to use (chromium, firefox, webkit)', 'chromium')
   .option('--foreground', 'Run in foreground (don\'t daemonize)', false)
   .action(async (options) => {
-    if (isDaemonRunning()) {
-      console.error('Daemon is already running');
-      console.error(`PID: ${getDaemonPid()}`);
+    const instanceName = program.opts().name;
+    const userDataDir = options.userDataDir || getDefaultUserDataDir(instanceName);
+
+    if (isDaemonRunning(instanceName)) {
+      console.error(`Daemon "${instanceName}" is already running`);
+      console.error(`PID: ${getDaemonPid(instanceName)}`);
       process.exit(1);
     }
 
     if (options.foreground) {
       // Run in foreground
       await startDaemon({
-        userDataDir: options.userDataDir,
+        name: instanceName,
+        userDataDir: userDataDir,
         headless: options.headless,
         browser: options.browser,
       });
@@ -58,7 +66,8 @@ program
       const daemonScript = join(__dirname, 'daemon-entry.js');
       const args = [
         daemonScript,
-        '--user-data-dir', options.userDataDir,
+        '--name', instanceName,
+        '--user-data-dir', userDataDir,
         '--browser', options.browser,
       ];
       if (options.headless) args.push('--headless');
@@ -70,13 +79,13 @@ program
       });
 
       child.unref();
-      console.log('Daemon starting in background...');
-      console.log(`User data dir: ${options.userDataDir}`);
+      console.log(`Daemon "${instanceName}" starting in background...`);
+      console.log(`User data dir: ${userDataDir}`);
 
       // Wait a moment and check if it started
       await new Promise((r) => setTimeout(r, 2000));
-      if (isDaemonRunning()) {
-        console.log(`Daemon started (PID: ${getDaemonPid()})`);
+      if (isDaemonRunning(instanceName)) {
+        console.log(`Daemon "${instanceName}" started (PID: ${getDaemonPid(instanceName)})`);
       } else {
         console.error('Failed to start daemon. Try running with --foreground to see errors.');
         process.exit(1);
@@ -88,29 +97,48 @@ program
   .command('stop')
   .description('Stop the Playwright daemon')
   .action(async () => {
-    if (!isDaemonRunning()) {
-      console.log('Daemon is not running');
+    const instanceName = program.opts().name;
+
+    if (!isDaemonRunning(instanceName)) {
+      console.log(`Daemon "${instanceName}" is not running`);
       return;
     }
 
-    const response = await daemonCommand('shutdown');
+    const response = await daemonCommand('shutdown', { instanceName });
     if (response.error) {
       console.error(`Error: ${response.error.message}`);
       process.exit(1);
     }
-    console.log('Daemon stopped');
+    console.log(`Daemon "${instanceName}" stopped`);
   });
 
 program
   .command('status')
   .description('Check daemon status')
-  .action(async () => {
-    if (!isDaemonRunning()) {
-      console.log('Daemon is not running');
+  .option('--all', 'List all running instances')
+  .action(async (options) => {
+    if (options.all) {
+      const instances = listRunningInstances();
+      if (instances.length === 0) {
+        console.log('No running instances');
+        return;
+      }
+      console.log('Running instances:');
+      for (const name of instances) {
+        const pid = getDaemonPid(name);
+        console.log(`  ${name} (PID: ${pid})`);
+      }
+      return;
+    }
+
+    const instanceName = program.opts().name;
+
+    if (!isDaemonRunning(instanceName)) {
+      console.log(`Daemon "${instanceName}" is not running`);
       process.exit(1);
     }
 
-    const response = await daemonCommand('status');
+    const response = await daemonCommand('status', { instanceName });
     if (response.error) {
       console.error(`Error: ${response.error.message}`);
       process.exit(1);
@@ -122,7 +150,7 @@ program
       browserConnected: boolean;
     };
 
-    console.log('Daemon is running');
+    console.log(`Daemon "${instanceName}" is running`);
     console.log(`  PID: ${status.pid}`);
     console.log(`  Uptime: ${Math.round(status.uptime / 1000)}s`);
     console.log(`  Browser: ${status.browserConnected ? 'connected' : 'disconnected'}`);
@@ -132,12 +160,14 @@ program
   .command('tools')
   .description('List available tools')
   .action(async () => {
-    if (!isDaemonRunning()) {
-      console.error('Daemon is not running. Start it with: pw start');
+    const instanceName = program.opts().name;
+
+    if (!isDaemonRunning(instanceName)) {
+      console.error(`Daemon "${instanceName}" is not running. Start it with: pw start`);
       process.exit(1);
     }
 
-    const response = await listTools();
+    const response = await listTools({ instanceName });
     if (response.error) {
       console.error(`Error: ${response.error.message}`);
       process.exit(1);
@@ -176,8 +206,10 @@ function createToolCommand(
   cmd.option('-o, --output <format>', 'Output format: json, text, raw', 'json');
 
   cmd.action(async (opts) => {
-    if (!isDaemonRunning()) {
-      console.error('Daemon is not running. Start it with: pw start');
+    const instanceName = program.opts().name;
+
+    if (!isDaemonRunning(instanceName)) {
+      console.error(`Daemon "${instanceName}" is not running. Start it with: pw start`);
       process.exit(1);
     }
 
@@ -195,7 +227,7 @@ function createToolCommand(
       }
     }
 
-    const response = await callTool(mcpName, args);
+    const response = await callTool(mcpName, args, { instanceName });
 
     if (response.error) {
       console.error(JSON.stringify(response.error, null, 2));
