@@ -84,6 +84,11 @@ class PlaywrightDaemon {
       args.push(`--browser=${this.options.browser}`);
     }
 
+    // Docker/Alpine: Use system chromium and disable sandbox
+    const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || '/usr/bin/chromium-browser';
+    args.push(`--executable-path=${executablePath}`);
+    args.push('--no-sandbox');
+
     console.log(`Starting MCP server: npx ${args.join(' ')}`);
 
     this.mcpProcess = spawn('npx', args, {

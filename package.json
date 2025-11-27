@@ -13,6 +13,7 @@
     "start": "node dist/cli.js"
   },
   "dependencies": {
+    "@playwright/mcp": "^0.0.48",
     "@playwright/test": "^1.57.0",
     "commander": "^12.1.0"
   },
