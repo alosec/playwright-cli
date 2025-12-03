@@ -7,10 +7,12 @@ import { startDaemon } from './daemon.js';
 
 // Parse command line args
 const args = process.argv.slice(2);
-const options: { userDataDir?: string; headless?: boolean; browser?: string } = {};
+const options: { name?: string; userDataDir?: string; headless?: boolean; browser?: string } = {};
 
 for (let i = 0; i < args.length; i++) {
-  if (args[i] === '--user-data-dir' && args[i + 1]) {
+  if (args[i] === '--name' && args[i + 1]) {
+    options.name = args[++i];
+  } else if (args[i] === '--user-data-dir' && args[i + 1]) {
     options.userDataDir = args[++i];
   } else if (args[i] === '--headless') {
     options.headless = true;

@@ -7,7 +7,7 @@
 
 import { connect, Socket } from 'node:net';
 import {
-  SOCKET_PATH,
+  getSocketPath,
   JsonRpcRequest,
   JsonRpcResponse,
   createRequest,
@@ -19,6 +19,7 @@ import { isDaemonRunning } from './daemon.js';
 export interface ClientOptions {
   timeout?: number;
   socketPath?: string;
+  instanceName?: string;
 }
 
 /**
@@ -29,15 +30,17 @@ export async function sendRequest(
   params?: Record<string, unknown>,
   options: ClientOptions = {}
 ): Promise<JsonRpcResponse> {
-  const socketPath = options.socketPath || SOCKET_PATH;
+  const instanceName = options.instanceName || 'default';
+  const socketPath = options.socketPath || getSocketPath(instanceName);
   const timeout = options.timeout || 60000;
 
   // Check if daemon is running
-  if (!isDaemonRunning()) {
+  if (!isDaemonRunning(instanceName)) {
+    const nameHint = instanceName === 'default' ? '' : ` --name ${instanceName}`;
     return createErrorResponse(
       null,
       ErrorCodes.DAEMON_NOT_RUNNING,
-      'Daemon is not running. Start it with: pw start'
+      `Daemon "${instanceName}" is not running. Start it with: pw start${nameHint}`
     );
   }
 

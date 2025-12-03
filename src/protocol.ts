@@ -2,9 +2,24 @@
  * JSON-RPC protocol types for daemon <-> client communication
  */
 
-export const SOCKET_PATH = '/tmp/pw-daemon.sock';
-export const PID_FILE = '/tmp/pw-daemon.pid';
-export const DEFAULT_USER_DATA_DIR = `${process.env.HOME}/.playwright-session`;
+// Instance-namespaced path helpers
+export function getSocketPath(name: string = 'default'): string {
+  return `/tmp/pw-daemon-${name}.sock`;
+}
+
+export function getPidFile(name: string = 'default'): string {
+  return `/tmp/pw-daemon-${name}.pid`;
+}
+
+export function getDefaultUserDataDir(name: string = 'default'): string {
+  const suffix = name === 'default' ? '' : `-${name}`;
+  return `${process.env.HOME}/.playwright-session${suffix}`;
+}
+
+// Legacy constants (deprecated - use functions above)
+export const SOCKET_PATH = getSocketPath();
+export const PID_FILE = getPidFile();
+export const DEFAULT_USER_DATA_DIR = getDefaultUserDataDir();
 
 export interface JsonRpcRequest {
   jsonrpc: '2.0';
