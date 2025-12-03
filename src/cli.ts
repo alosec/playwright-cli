@@ -19,6 +19,7 @@ import { dirname, join } from 'node:path';
 import { startDaemon, isDaemonRunning, getDaemonPid, listRunningInstances } from './daemon.js';
 import { callTool, daemonCommand, extractTextContent, listTools } from './client.js';
 import { getDefaultUserDataDir } from './protocol.js';
+import { formatTerseOutput, type TerseFormatOptions } from './format.js';
 
 // Get instance name from env or default
 const getInstanceName = () => process.env.PW_INSTANCE || 'default';
@@ -203,13 +204,13 @@ function createToolCommand(
     }
   }
 
-  cmd.option('-o, --output <format>', 'Output format: json, text, raw', 'json');
+  cmd.option('-o, --output <format>', 'Output format: terse (default), json, text, raw', 'terse');
 
   cmd.action(async (opts) => {
     const instanceName = program.opts().name;
 
     if (!isDaemonRunning(instanceName)) {
-      console.error(`Daemon "${instanceName}" is not running. Start it with: pw start`);
+      console.error(`✗ Daemon "${instanceName}" not running. Start: pw start`);
       process.exit(1);
     }
 
@@ -229,11 +230,6 @@ function createToolCommand(
 
     const response = await callTool(mcpName, args, { instanceName });
 
-    if (response.error) {
-      console.error(JSON.stringify(response.error, null, 2));
-      process.exit(1);
-    }
-
     // Output based on format
     switch (opts.output) {
       case 'raw':
@@ -244,13 +240,25 @@ function createToolCommand(
         console.log(text || '');
         break;
       case 'json':
-      default:
         // Extract just the result content for piping
         const result = response.result as { content?: unknown[] } | undefined;
+        if (response.error) {
+          console.error(JSON.stringify(response.error, null, 2));
+          process.exit(1);
+        }
         if (result?.content) {
           console.log(JSON.stringify(result.content, null, 2));
         } else {
           console.log(JSON.stringify(response.result, null, 2));
+        }
+        break;
+      case 'terse':
+      default:
+        // Token-efficient single-line output
+        const output = formatTerseOutput(response, { toolName: mcpName, args });
+        console.log(output);
+        if (response.error) {
+          process.exit(1);
         }
     }
   });
